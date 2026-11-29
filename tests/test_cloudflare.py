@@ -60,10 +60,11 @@ class FakeStatement:
 
 
 class FakeD1:
-    def __init__(self):
+    def __init__(self, init_schema: bool = True):
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
-        self.connection.executescript(SCHEMA)
+        if init_schema:
+            self.connection.executescript(SCHEMA)
 
     def prepare(self, sql):
         return FakeStatement(self, sql, ())
@@ -157,6 +158,50 @@ def test_bind_conflict_does_not_delete_token_with_another_binding():
         assert await store.bind("Steve", digest_b) == ("conflict", "Steve")
         assert await store.verify(token_b) is not None
     asyncio.run(run())
+
+
+def test_d1_schema_is_created_when_tables_are_missing():
+    async def run():
+        import app.cloudflare as cloudflare
+
+        cloudflare._schema_ready = False
+        db = FakeD1(init_schema=False)
+        store = CloudflareTokenStore(db)
+        token, record = await store.create_token()
+        assert record["createdAt"]
+        assert await store.verify(token) is not None
+        assert await store.bind("Steve", hash_token(token)) == ("bound", "Steve")
+        assert await store.rate_allow("1.2.3.4", 1, 60) is True
+        assert await CloudflareEventStore(db).list_for([]) == []
+    asyncio.run(run())
+
+
+def test_token_endpoint_bootstraps_missing_d1_schema():
+    import app.cloudflare as cloudflare
+
+    class EnvMiddleware:
+        def __init__(self, app, env):
+            self.app = app
+            self.env = env
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope)
+                scope["env"] = self.env
+            await self.app(scope, receive, send)
+
+    cloudflare._schema_ready = False
+    env = SimpleNamespace(DB=FakeD1(init_schema=False), VERSIONS_BUCKET=FakeBucket({}))
+    settings = Settings(versions_dir=Path("."), data_dir=Path("."))
+    client = TestClient(EnvMiddleware(create_app(settings, cloudflare=True), env))
+
+    response = client.get("/api/v1/token")
+    assert response.status_code == 200
+    token = response.json()["token"]
+
+    me = client.get("/api/v1/me", headers={"X-Dvarc-Token": token})
+    assert me.status_code == 200
+    assert me.json()["usernames"] == []
 
 
 def test_d1_rate_limit_uses_atomic_counter():

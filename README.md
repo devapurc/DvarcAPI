@@ -236,6 +236,11 @@ Aplicar la migración de D1:
 npx wrangler d1 migrations apply dvarc-db --remote
 ```
 
+El Worker también crea las tablas que falten en el primer acceso a D1
+(`CREATE TABLE IF NOT EXISTS`). Gracias a eso, un despliegue nuevo no devuelve
+500 si la migración remota todavía no se aplicó; aun así, aplicar la migración
+es la vía recomendada para mantener el esquema versionado.
+
 Generar el SQL desde los datos locales y aplicarlo. El archivo generado no se
 versiona y los JSON originales no se modifican:
 

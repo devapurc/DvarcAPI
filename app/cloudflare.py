@@ -18,6 +18,51 @@ from .auth import TOKEN_BYTES, hash_token, utcnow
 from .versions import VersionError, VersionNotFound
 
 
+# Idempotent copy of ``migrations/0001_initial.sql``. Wrangler applies remote
+# migrations separately from the Worker deployment, so a database that never
+# received them used to make every D1-backed route fail with a 500. Creating
+# the schema on first use keeps the API working even in that situation.
+SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS tokens (
+      token_hash TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS token_bindings (
+      username_key TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      token_hash TEXT NOT NULL REFERENCES tokens(token_hash) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_token_bindings_token ON token_bindings(token_hash)",
+    """
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      starts_at TEXT NOT NULL,
+      discord_url TEXT NOT NULL,
+      users_json TEXT NOT NULL DEFAULT '[]'
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_events_starts_at ON events(starts_at, id)",
+    """
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      rate_key TEXT NOT NULL,
+      bucket INTEGER NOT NULL,
+      hits INTEGER NOT NULL,
+      PRIMARY KEY(rate_key, bucket)
+    )
+    """,
+)
+
+_schema_ready = False
+
+
 def _value(row: Any, name: str, default: Any = None) -> Any:
     if row is None:
         return default
@@ -37,6 +82,15 @@ def _rows(result: Any) -> list[Any]:
 class D1Store:
     def __init__(self, db: Any) -> None:
         self.db = db
+
+    async def ensure_schema(self) -> None:
+        """Create the D1 tables once per Worker isolate if they are missing."""
+        global _schema_ready
+        if _schema_ready:
+            return
+        for statement in SCHEMA_STATEMENTS:
+            await self.db.prepare(statement).run()
+        _schema_ready = True
 
     async def execute(self, sql: str, *params: Any) -> Any:
         return await self.db.prepare(sql).bind(*params).run()
@@ -104,6 +158,7 @@ class R2BodyIterator:
 
 class CloudflareTokenStore(D1Store):
     async def create_token(self) -> tuple[str, dict[str, Any]]:
+        await self.ensure_schema()
         token = secrets.token_urlsafe(TOKEN_BYTES)
         digest = hash_token(token)
         created = utcnow()
@@ -115,6 +170,7 @@ class CloudflareTokenStore(D1Store):
         return token, {"createdAt": created, "lastUsedAt": None, "usernames": []}
 
     async def verify(self, token: str) -> dict[str, Any] | None:
+        await self.ensure_schema()
         digest = hash_token(token)
         row = await self.first(
             "SELECT token_hash, created_at, last_used_at FROM tokens WHERE token_hash = ?",
@@ -132,6 +188,7 @@ class CloudflareTokenStore(D1Store):
         }
 
     async def usernames(self, digest: str) -> list[str]:
+        await self.ensure_schema()
         result = await self.db.prepare(
             "SELECT username FROM token_bindings WHERE token_hash = ? ORDER BY created_at"
         ).bind(digest).all()
@@ -149,6 +206,7 @@ class CloudflareTokenStore(D1Store):
         return deleted is not None
 
     async def bind(self, username: str, digest: str) -> tuple[str, str | None]:
+        await self.ensure_schema()
         token = await self.first("SELECT token_hash FROM tokens WHERE token_hash = ?", digest)
         if token is None:
             return "invalid_token", None
@@ -193,6 +251,7 @@ class CloudflareTokenStore(D1Store):
             return ("conflict_discarded" if discarded else "conflict"), owner
 
     async def rate_allow(self, key: str, limit: int, window: float) -> bool:
+        await self.ensure_schema()
         if limit <= 0:
             return True
         bucket = int(time.time() // window)
@@ -211,6 +270,7 @@ class CloudflareTokenStore(D1Store):
 
 class CloudflareEventStore(D1Store):
     async def list_for(self, usernames: list[str]) -> list[dict[str, Any]]:
+        await self.ensure_schema()
         result = await self.db.prepare(
             "SELECT id, name, description, starts_at, discord_url, users_json "
             "FROM events ORDER BY starts_at, id"
@@ -224,6 +284,7 @@ class CloudflareEventStore(D1Store):
         return visible
 
     async def get(self, event_id: str, usernames: list[str]) -> dict[str, Any] | None:
+        await self.ensure_schema()
         row = await self.first(
             "SELECT id, name, description, starts_at, discord_url, users_json FROM events WHERE id = ?",
             event_id,
