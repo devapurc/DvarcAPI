@@ -140,9 +140,9 @@ def test_d1_token_auth_and_first_binding_wins():
         token_b, _ = await store.create_token()
         digest_a, digest_b = hash_token(token_a), hash_token(token_b)
         results = await asyncio.gather(store.bind("Steve", digest_a), store.bind("steve", digest_b))
-        assert {result[0] for result in results} == {"bound", "conflict_discarded"}
+        assert {result[0] for result in results} == {"bound", "conflict"}
         assert await store.usernames(digest_a) == ["Steve"]
-        assert await store.verify(token_b) is None
+        assert await store.verify(token_b) is not None
     asyncio.run(run())
 
 
@@ -316,4 +316,3 @@ def test_cloudflare_app_cors_allows_launcher_origin():
     )
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "https://dvarc.apurc.site"
-

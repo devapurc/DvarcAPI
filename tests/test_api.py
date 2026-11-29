@@ -196,10 +196,10 @@ def test_bind_idempotent_and_first_token_wins(client: TestClient) -> None:
     token_two = issue(client)
     conflict = client.get("/api/v1/token/bind", params={"username": "Steve"}, headers=headers(token_two))
     assert conflict.status_code == 409
-    assert conflict.json()["discarded"] is True
+    assert conflict.json()["discarded"] is False
 
-    # The discarded token is no longer valid.
-    assert client.get("/api/v1/me", headers=headers(token_two)).status_code == 401
+    # The launcher's token remains valid for other accounts.
+    assert client.get("/api/v1/me", headers=headers(token_two)).json()["usernames"] == []
 
 
 def test_bind_conflict_keeps_token_with_other_accounts(client: TestClient) -> None:

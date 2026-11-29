@@ -106,12 +106,11 @@ class TokenStore:
         """Bind a username to a token.
 
         Returns ``(status, owner)`` where status is one of ``bound``,
-        ``already_bound``, ``conflict``, ``conflict_discarded`` or
-        ``invalid_token``.
+        ``already_bound``, ``conflict`` or ``invalid_token``.
 
-        The first token that bound a username wins. When a different token
-        tries to bind the same username and it is not used by any other
-        account, that incoming token is discarded.
+        The first token that bound a username wins. A conflicting username is
+        left unbound to the incoming token, but the token itself is retained
+        so the launcher can bind its other accounts to the same token.
         """
 
         key = username.casefold()
@@ -125,10 +124,6 @@ class TokenStore:
                 owner = existing.get("username", username)
                 if existing.get("token") == token_digest:
                     return "already_bound", owner
-                if not record.get("usernames"):
-                    self._tokens.pop(token_digest, None)
-                    self._save()
-                    return "conflict_discarded", owner
                 return "conflict", owner
 
             record.setdefault("usernames", []).append(username)

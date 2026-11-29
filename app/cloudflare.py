@@ -194,17 +194,6 @@ class CloudflareTokenStore(D1Store):
         ).bind(digest).all()
         return [str(_value(row, "username", "")) for row in _rows(result)]
 
-    async def _discard_if_unbound(self, digest: str) -> bool:
-        """Delete a losing token only if no binding was committed for it."""
-        deleted = await self.first(
-            "DELETE FROM tokens WHERE token_hash = ? "
-            "AND NOT EXISTS (SELECT 1 FROM token_bindings WHERE token_hash = ?) "
-            "RETURNING token_hash",
-            digest,
-            digest,
-        )
-        return deleted is not None
-
     async def bind(self, username: str, digest: str) -> tuple[str, str | None]:
         await self.ensure_schema()
         token = await self.first("SELECT token_hash FROM tokens WHERE token_hash = ?", digest)
@@ -219,8 +208,6 @@ class CloudflareTokenStore(D1Store):
             owner = str(_value(existing, "username", username))
             if str(_value(existing, "token_hash", "")) == digest:
                 return "already_bound", owner
-            if await self._discard_if_unbound(digest):
-                return "conflict_discarded", owner
             return "conflict", owner
 
         # username_key is the primary key. A concurrent insert can still race
@@ -247,8 +234,7 @@ class CloudflareTokenStore(D1Store):
             owner = str(_value(existing, "username", username))
             if str(_value(existing, "token_hash", "")) == digest:
                 return "already_bound", owner
-            discarded = await self._discard_if_unbound(digest)
-            return ("conflict_discarded" if discarded else "conflict"), owner
+            return "conflict", owner
 
     async def rate_allow(self, key: str, limit: int, window: float) -> bool:
         await self.ensure_schema()

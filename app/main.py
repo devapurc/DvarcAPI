@@ -166,11 +166,6 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
             status, owner = store.bind(username, digest)
         if status == "invalid_token":
             raise HTTPException(status_code=401, detail={"error": "invalid_token"})
-        if status == "conflict_discarded":
-            return JSONResponse(
-                status_code=409,
-                content={"error": "username_already_bound", "username": owner, "discarded": True},
-            )
         if status == "conflict":
             return JSONResponse(
                 status_code=409,
