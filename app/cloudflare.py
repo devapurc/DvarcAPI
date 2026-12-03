@@ -359,6 +359,15 @@ class CloudflareVersionRegistry:
         allowed_users = meta.get("allowedUsers") or []
         if not isinstance(allowed_users, list) or any(not isinstance(item, str) for item in allowed_users):
             raise VersionError(f"{version_id}: allowedUsers must be a list of strings")
+        editable_raw = meta.get("editable") or {}
+        if not isinstance(editable_raw, dict):
+            raise VersionError(f"{version_id}: editable must be an object")
+        editable = {}
+        for key in ("mods", "resourcepacks", "shaderpacks"):
+            value = editable_raw.get(key, False)
+            if not isinstance(value, bool):
+                raise VersionError(f"{version_id}: editable.{key} must be a boolean")
+            editable[key] = value
         icon = meta.get("icon")
         if icon is not None and (not isinstance(icon, str) or not icon.strip() or "/" in icon or "\\" in icon):
             raise VersionError(f"{version_id}: invalid icon")
@@ -402,6 +411,7 @@ class CloudflareVersionRegistry:
             "memory": meta.get("memory") if isinstance(meta.get("memory"), str) else None,
             "icon": icon,
             "allowedUsers": [item.strip() for item in allowed_users if item.strip()],
+            "editable": editable,
             "files": files,
         }
 
@@ -427,6 +437,8 @@ class CloudflareVersionRegistry:
             "fileCount": len(files),
             "iconUrl": f"{base_url}/api/v1/versions/{version['id']}/files/{icon}" if icon else None,
             "restricted": bool(version.get("allowedUsers")),
+            "editable": version.get("editable")
+            or {"mods": False, "resourcepacks": False, "shaderpacks": False},
         }
 
     @classmethod

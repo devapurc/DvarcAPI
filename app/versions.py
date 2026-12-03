@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .models import LoaderInfo, VersionDetail, VersionManifestEntry, VersionSummary
+from .models import EditableInfo, LoaderInfo, VersionDetail, VersionManifestEntry, VersionSummary
 
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MANAGED_DIRS = ("mods", "resourcepacks", "shaderpacks")
@@ -91,6 +91,11 @@ class VersionData:
         return bool(self.allowed_users)
 
     @property
+    def editable(self) -> dict[str, bool]:
+        value = self.meta.get("editable") or {}
+        return {key: bool(value.get(key, False)) for key in MANAGED_DIRS}
+
+    @property
     def total_size(self) -> int:
         return sum(int(entry["size"]) for entry in self.files)
 
@@ -118,6 +123,7 @@ class VersionData:
             fileCount=self.file_count,
             iconUrl=self._file_url(self.icon, base_url) if self.icon else None,
             restricted=self.restricted,
+            editable=EditableInfo(**self.editable),
         )
 
     def detail(self, base_url: str = "") -> VersionDetail:
@@ -212,6 +218,14 @@ class VersionRegistry:
         if not isinstance(allowed, list) or any(not isinstance(item, str) for item in allowed):
             raise VersionError(f"{root.name}: 'allowedUsers' must be a list of strings")
 
+        editable_raw = raw.get("editable") or {}
+        if not isinstance(editable_raw, dict):
+            raise VersionError(f"{root.name}: 'editable' must be an object")
+        for key in MANAGED_DIRS:
+            if key in editable_raw and not isinstance(editable_raw[key], bool):
+                raise VersionError(f"{root.name}: 'editable.{key}' must be a boolean")
+        editable = {key: editable_raw.get(key, False) for key in MANAGED_DIRS}
+
         icon = raw.get("icon")
         if icon is None:
             icon = "icon.png" if (root / "icon.png").is_file() else None
@@ -233,6 +247,7 @@ class VersionRegistry:
             "memory": memory.strip() if isinstance(memory, str) else None,
             "icon": icon,
             "allowedUsers": [item.strip() for item in allowed if item.strip()],
+            "editable": editable,
         }
 
     def _scan(self, root: Path) -> tuple[VersionData, str]:

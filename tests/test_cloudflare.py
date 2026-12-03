@@ -260,7 +260,17 @@ def test_r2_registry_paginates_and_requires_sha_metadata():
     async def run():
         digest = "a" * 64
         objects = {
-            "versions/one/version.json": FakeR2Object(json.dumps({"name": "One", "minecraft": "1.21.1", "loader": {"type": "vanilla"}, "allowedUsers": []}).encode()),
+            "versions/one/version.json": FakeR2Object(
+                json.dumps(
+                    {
+                        "name": "One",
+                        "minecraft": "1.21.1",
+                        "loader": {"type": "vanilla"},
+                        "allowedUsers": [],
+                        "editable": {"mods": True, "shaderpacks": True},
+                    }
+                ).encode()
+            ),
             "versions/one/mods/a.jar": FakeR2Object(b"a", {"sha256": digest}),
             "versions/two/version.json": FakeR2Object(json.dumps({"name": "Two", "minecraft": "1.21.1", "loader": {"type": "vanilla"}, "allowedUsers": []}).encode()),
             "versions/two/mods/b.jar": FakeR2Object(b"b"),
@@ -268,6 +278,28 @@ def test_r2_registry_paginates_and_requires_sha_metadata():
         registry = CloudflareVersionRegistry(FakeBucket(objects))
         versions = await registry.list_all()
         assert [version["id"] for version in versions] == ["one"]
+        assert versions[0]["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": True}
+        assert CloudflareVersionRegistry.summary(versions[0], "")["editable"] == versions[0]["editable"]
+    asyncio.run(run())
+
+
+def test_r2_registry_rejects_invalid_editable():
+    async def run():
+        objects = {
+            "versions/one/version.json": FakeR2Object(
+                json.dumps(
+                    {
+                        "name": "One",
+                        "minecraft": "1.21.1",
+                        "loader": {"type": "vanilla"},
+                        "editable": {"mods": "yes"},
+                    }
+                ).encode()
+            ),
+        }
+        registry = CloudflareVersionRegistry(FakeBucket(objects))
+        with pytest.raises(VersionError):
+            await registry.get("one")
     asyncio.run(run())
 
 

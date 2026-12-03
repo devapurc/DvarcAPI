@@ -1,9 +1,11 @@
 # Dvarc API
 
-API de solo lectura para distribuir **versiones pre-hechas y bloqueadas** del
-Dvarc Launcher. El launcher pide un token al instalarse, lo guarda y lo envía en
-cada petición. Las versiones se administran únicamente desde el sistema de
-archivos del host: la API **no tiene POST ni DELETE**.
+API de solo lectura para distribuir **versiones pre-hechas** del Dvarc Launcher.
+Cada versión puede decidir qué categorías puede ampliar el usuario (mods,
+resource packs y shader packs); por defecto todas quedan bloqueadas. El launcher
+pide un token al instalarse, lo guarda y lo envía en cada petición. Las versiones
+se administran únicamente desde el sistema de archivos del host: la API **no
+tiene POST ni DELETE**.
 
 ## Requisitos
 
@@ -58,7 +60,12 @@ versions/
   "java": 21,
   "memory": "4G",
   "icon": "icon.png",
-  "allowedUsers": []
+  "allowedUsers": [],
+  "editable": {
+    "mods": true,
+    "resourcepacks": false,
+    "shaderpacks": false
+  }
 }
 ```
 
@@ -66,6 +73,11 @@ versions/
 - `loader.version`: obligatorio salvo `vanilla`.
 - `allowedUsers`: vacío = todos. Con nombres = solo los tokens vinculados a
   esos usuarios pueden listar y descargar la versión.
+- `editable`: categorías que el usuario puede ampliar desde el launcher. Cada
+  clave (`mods`, `resourcepacks`, `shaderpacks`) es un booleano y vale `false`
+  si se omite. Las categorías bloqueadas se muestran como solo lectura; los
+  archivos que incluye la versión siempre se verifican y reparan antes de
+  iniciar el juego.
 - No hace falta reiniciar: la API detecta los cambios por fecha de modificación
   y calcula el manifiesto (tamaño + SHA-256) automáticamente.
 

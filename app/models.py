@@ -14,6 +14,14 @@ class LoaderInfo(BaseModel):
     version: str | None = None
 
 
+class EditableInfo(BaseModel):
+    """Categories the player is allowed to extend with their own files."""
+
+    mods: bool = False
+    resourcepacks: bool = False
+    shaderpacks: bool = False
+
+
 class VersionManifestEntry(BaseModel):
     path: str
     size: int
@@ -33,6 +41,7 @@ class VersionSummary(BaseModel):
     fileCount: int
     iconUrl: str | None = None
     restricted: bool = False
+    editable: EditableInfo = Field(default_factory=EditableInfo)
 
 
 class VersionDetail(VersionSummary):

@@ -23,6 +23,7 @@ def write_version(
     loader_version: str | None = "0.16.9",
     files: dict[str, bytes] | None = None,
     allowed_users: list[str] | None = None,
+    editable: dict[str, bool] | None = None,
 ) -> Path:
     version_root = root / version_id
     for dirname in ("mods", "resourcepacks", "shaderpacks"):
@@ -35,6 +36,7 @@ def write_version(
                 "minecraft": minecraft,
                 "loader": {"type": loader_type, "version": loader_version},
                 "allowedUsers": allowed_users or [],
+                "editable": editable or {},
             }
         ),
         encoding="utf-8",
@@ -60,12 +62,14 @@ def client(tmp_path: Path) -> TestClient:
             "resourcepacks/faithful.zip": b"zip-bytes",
             "shaderpacks/bsl.zip": b"shader-bytes",
         },
+        editable={"mods": True, "resourcepacks": False, "shaderpacks": True},
     )
     write_version(
         versions,
         "vip",
         files={"mods/vip.jar": b"vip-bytes"},
         allowed_users=["Steve"],
+        editable={"mods": True},
     )
     (data / "events.json").write_text(
         json.dumps(
@@ -149,14 +153,38 @@ def test_list_and_manifest(client: TestClient) -> None:
     versions = {item["id"]: item for item in response.json()}
     assert set(versions) == {"demo", "vip"}
     assert versions["demo"]["fileCount"] == 3
+    assert versions["demo"]["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": True}
     assert versions["vip"]["restricted"] is True
+    assert versions["vip"]["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": False}
 
     detail = client.get("/api/v1/versions/demo", headers=headers(token)).json()
+    assert detail["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": True}
     files = {entry["path"]: entry for entry in detail["files"]}
     assert set(files) == {"mods/alpha.jar", "resourcepacks/faithful.zip", "shaderpacks/bsl.zip"}
     assert files["mods/alpha.jar"]["sha256"] == hashlib.sha256(b"alpha-bytes").hexdigest()
     assert files["mods/alpha.jar"]["size"] == len(b"alpha-bytes")
     assert files["mods/alpha.jar"]["url"] == "/api/v1/versions/demo/files/mods/alpha.jar"
+
+
+def test_editable_defaults_to_locked_and_rejects_invalid_values(client: TestClient, tmp_path: Path) -> None:
+    token = issue(client)
+    versions = tmp_path / "versions"
+
+    write_version(versions, "locked")
+    response = client.get("/api/v1/versions", headers=headers(token))
+    assert response.status_code == 200
+    listed = {item["id"]: item for item in response.json()}
+    assert listed["locked"]["editable"] == {"mods": False, "resourcepacks": False, "shaderpacks": False}
+
+    broken = write_version(versions, "broken-editable")
+    meta_path = broken / "version.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["editable"] = {"mods": "yes"}
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    listed = {item["id"] for item in client.get("/api/v1/versions", headers=headers(token)).json()}
+    assert "broken-editable" not in listed
+    assert client.get("/api/v1/versions/broken-editable", headers=headers(token)).status_code == 400
 
 
 def test_download_with_range_and_etag(client: TestClient) -> None:
