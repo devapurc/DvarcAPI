@@ -70,6 +70,41 @@ class EventSummary(BaseModel):
     discordUrl: str
 
 
+class AppearanceAsset(BaseModel):
+    id: str
+    kind: Literal["skin", "cape"]
+    name: str
+    model: str
+    sha256: str
+    size: int
+    url: str
+
+
+class AppearanceSelection(BaseModel):
+    username: str
+    skin: AppearanceAsset | None = None
+    cape: AppearanceAsset | None = None
+    updatedAt: str | None = None
+
+
+class AppearanceLibrary(BaseModel):
+    skins: list[AppearanceAsset] = Field(default_factory=list)
+    capes: list[AppearanceAsset] = Field(default_factory=list)
+    selection: AppearanceSelection | None = None
+
+
+class AppearanceSelectionRequest(BaseModel):
+    username: str
+    skinSha256: str | None = None
+    capeSha256: str | None = None
+
+
+class PlayerAppearance(BaseModel):
+    username: str
+    skin: AppearanceAsset | None = None
+    cape: AppearanceAsset | None = None
+
+
 class HealthResponse(BaseModel):
     status: str
     versions: int

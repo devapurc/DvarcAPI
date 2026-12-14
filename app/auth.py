@@ -142,6 +142,11 @@ class TokenStore:
                 return []
             return list(record.get("usernames", []))
 
+    def binding_for(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            binding = self._bindings.get(key)
+            return dict(binding) if binding else None
+
     def revoke(self, prefix: str) -> int:
         prefix = prefix.strip().lower()
         with self._lock:

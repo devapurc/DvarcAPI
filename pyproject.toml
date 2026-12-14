@@ -4,6 +4,7 @@ version = "1.0.0"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.115,<1",
+  "python-multipart>=0.0.9",
 ]
 
 [dependency-groups]

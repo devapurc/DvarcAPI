@@ -1,21 +1,35 @@
 """Dvarc API entry point.
 
-The service is intentionally read-only for clients: every endpoint is a GET.
+Version and event data is read-only for clients. The appearance endpoints let a
+token upload skins and capes and select what each bound username wears.
 Versions are added or removed by editing the ``versions/`` folder on the host.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from .appearance import (
+    MAX_ASSET_BYTES,
+    AppearanceError,
+    AppearanceStore,
+    normalize_model,
+    normalize_name,
+    public_asset,
+    sha256_hex,
+    username_key,
+    validate_image,
+)
 from .auth import RateLimiter, TokenStore, hash_token, utcnow
 from .cloudflare import (
+    CloudflareAppearanceStore,
     CloudflareEventStore,
     CloudflareTokenStore,
     CloudflareVersionRegistry,
@@ -25,10 +39,15 @@ from .cloudflare import (
 from .config import Settings
 from .events import EventStore
 from .models import (
+    AppearanceAsset,
+    AppearanceLibrary,
+    AppearanceSelection,
+    AppearanceSelectionRequest,
     BindResponse,
     EventSummary,
     HealthResponse,
     MeResponse,
+    PlayerAppearance,
     TokenResponse,
     VersionDetail,
     VersionSummary,
@@ -54,6 +73,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
     store = None if cloudflare else TokenStore(settings.data_dir)
     registry = None if cloudflare else VersionRegistry(settings.versions_dir)
     events = None if cloudflare else EventStore(settings.data_dir)
+    appearance = None if cloudflare else AppearanceStore(settings.data_dir)
     limiter = None if cloudflare else RateLimiter(settings.token_rate_limit, settings.token_rate_window)
 
     app = FastAPI(
@@ -69,6 +89,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
     app.state.store = store
     app.state.registry = registry
     app.state.events = events
+    app.state.appearance = appearance
     app.state.limiter = limiter
     app.state.cloudflare = cloudflare
 
@@ -77,7 +98,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
         allow_headers=["X-Dvarc-Token", "Authorization", "Content-Type"],
         max_age=600,
     )
@@ -111,6 +132,64 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
         if settings.public_base_url:
             return settings.public_base_url
         return str(request.base_url).rstrip("/") if request.app.state.cloudflare else ""
+
+    def absolute_base(request: Request) -> str:
+        if settings.public_base_url:
+            return settings.public_base_url
+        return str(request.base_url).rstrip("/")
+
+    def appearance_store(request: Request):
+        if request.app.state.cloudflare:
+            return CloudflareAppearanceStore(_cloudflare_db(request), _cloudflare_bucket(request))
+        return request.app.state.appearance
+
+    def token_store_for(request: Request):
+        if request.app.state.cloudflare:
+            return CloudflareTokenStore(_cloudflare_db(request))
+        return request.app.state.store
+
+    async def resolved(value):
+        """Await ``value`` only when the selected store implementation is async."""
+
+        if inspect.isawaitable(value):
+            return await value
+        return value
+
+    async def asset_view(request: Request, asset: dict | None) -> AppearanceAsset | None:
+        if asset is None:
+            return None
+        return AppearanceAsset(**public_asset(asset, absolute_base(request)))
+
+    async def bind_username(request: Request, digest: str, username: str) -> str:
+        status, owner = await resolved(token_store_for(request).bind(username, digest))
+        if status == "invalid_token":
+            raise HTTPException(status_code=401, detail={"error": "invalid_token"})
+        if status == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "username_already_bound", "username": owner},
+            )
+        return str(owner or username)
+
+    async def selection_payload(request: Request, selection: dict | None) -> AppearanceSelection | None:
+        if selection is None:
+            return None
+        store = appearance_store(request)
+        skin = await asset_view(request, await resolved(store.get_asset(selection.get("skinId"))) if selection.get("skinId") else None)
+        cape = await asset_view(request, await resolved(store.get_asset(selection.get("capeId"))) if selection.get("capeId") else None)
+        return AppearanceSelection(
+            username=str(selection.get("username", "")),
+            skin=skin,
+            cape=cape,
+            updatedAt=selection.get("updatedAt"),
+        )
+
+    @app.exception_handler(AppearanceError)
+    async def appearance_error_handler(_: Request, exc: AppearanceError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": {"error": exc.code, "detail": exc.detail}},
+        )
 
     @app.exception_handler(VersionError)
     async def version_error_handler(_: Request, exc: VersionError) -> JSONResponse:
@@ -176,6 +255,171 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
     @app.get("/api/v1/me", response_model=MeResponse)
     async def me(auth: tuple[str, dict] = Depends(require_token)) -> MeResponse:
         return MeResponse(usernames=current_usernames(auth))
+
+    # --------------------------------------------------------- appearance
+    async def store_upload(
+        request: Request,
+        digest: str,
+        kind: str,
+        file: UploadFile,
+        name: str | None,
+        model: str | None,
+    ) -> AppearanceAsset:
+        data = await file.read(settings.appearance_max_bytes + 1)
+        validate_image(kind, data, max_bytes=settings.appearance_max_bytes)
+        asset = await resolved(
+            appearance_store(request).add_asset(
+                digest,
+                kind,
+                normalize_name(name, file.filename or kind),
+                normalize_model(kind, model),
+                sha256_hex(data),
+                data,
+                utcnow(),
+            )
+        )
+        return await asset_view(request, asset)
+
+    @app.post("/api/v1/appearance/skins", response_model=AppearanceAsset)
+    async def upload_skin(
+        request: Request,
+        file: UploadFile = File(...),
+        name: str | None = Form(None),
+        model: str | None = Form(None),
+        auth: tuple[str, dict] = Depends(require_token),
+    ) -> AppearanceAsset:
+        return await store_upload(request, auth[0], "skin", file, name, model)
+
+    @app.post("/api/v1/appearance/capes", response_model=AppearanceAsset)
+    async def upload_cape(
+        request: Request,
+        file: UploadFile = File(...),
+        name: str | None = Form(None),
+        auth: tuple[str, dict] = Depends(require_token),
+    ) -> AppearanceAsset:
+        return await store_upload(request, auth[0], "cape", file, name, None)
+
+    @app.put("/api/v1/appearance/selection", response_model=AppearanceSelection)
+    async def select_appearance(
+        request: Request,
+        payload: AppearanceSelectionRequest,
+        auth: tuple[str, dict] = Depends(require_token),
+    ) -> AppearanceSelection:
+        digest, _ = auth
+        username = payload.username.strip()
+        if not USERNAME_RE.match(username):
+            raise HTTPException(status_code=400, detail={"error": "invalid_username"})
+        username = await bind_username(request, digest, username)
+
+        store = appearance_store(request)
+        key = username_key(username)
+        existing = await resolved(store.get_selection(key))
+        skin_id = existing.get("skinId") if existing else None
+        cape_id = existing.get("capeId") if existing else None
+
+        fields = payload.model_fields_set
+        if "skinSha256" in fields:
+            if payload.skinSha256:
+                asset = await resolved(store.find_asset(digest, "skin", payload.skinSha256.strip().lower()))
+                if asset is None:
+                    raise HTTPException(status_code=404, detail={"error": "appearance_asset_not_found"})
+                skin_id = asset["id"]
+            else:
+                skin_id = None
+        if "capeSha256" in fields:
+            if payload.capeSha256:
+                asset = await resolved(store.find_asset(digest, "cape", payload.capeSha256.strip().lower()))
+                if asset is None:
+                    raise HTTPException(status_code=404, detail={"error": "appearance_asset_not_found"})
+                cape_id = asset["id"]
+            else:
+                cape_id = None
+
+        selection = await resolved(
+            store.set_selection(digest, username, skin_id, cape_id, utcnow())
+        )
+        return await selection_payload(request, selection)
+
+    @app.get("/api/v1/appearance", response_model=AppearanceLibrary)
+    async def appearance_library(
+        request: Request,
+        username: str | None = None,
+        auth: tuple[str, dict] = Depends(require_token),
+    ) -> AppearanceLibrary:
+        digest, _ = auth
+        if username is None:
+            bound = current_usernames(auth)
+            username = bound[0] if bound else None
+        if username is not None and not USERNAME_RE.match(username):
+            raise HTTPException(status_code=400, detail={"error": "invalid_username"})
+
+        store = appearance_store(request)
+        skins = await resolved(store.list_assets(digest, "skin"))
+        capes = await resolved(store.list_assets(digest, "cape"))
+
+        selection = None
+        if username is not None:
+            key = username_key(username)
+            binding = await resolved(token_store_for(request).binding_for(key))
+            if binding is not None and binding.get("token") == digest:
+                selection = await selection_payload(request, await resolved(store.get_selection(key)))
+
+        return AppearanceLibrary(
+            skins=[AppearanceAsset(**public_asset(asset, absolute_base(request))) for asset in skins],
+            capes=[AppearanceAsset(**public_asset(asset, absolute_base(request))) for asset in capes],
+            selection=selection,
+        )
+
+    @app.get("/api/v1/players/{username}/appearance", response_model=PlayerAppearance)
+    async def player_appearance(username: str, request: Request) -> PlayerAppearance:
+        if not USERNAME_RE.match(username):
+            raise HTTPException(status_code=404, detail={"error": "player_not_found"})
+        key = username_key(username)
+        binding = await resolved(token_store_for(request).binding_for(key))
+        if binding is None:
+            raise HTTPException(status_code=404, detail={"error": "player_not_found"})
+
+        owner = str(binding.get("token", ""))
+        store = appearance_store(request)
+        selection = await resolved(store.get_selection(key))
+        skin = None
+        cape = None
+        if selection is not None:
+            for kind, field in (("skin", "skinId"), ("cape", "capeId")):
+                asset_id = selection.get(field)
+                if not asset_id:
+                    continue
+                asset = await resolved(store.get_asset(asset_id))
+                if asset is None or asset.get("tokenHash") != owner:
+                    continue
+                view = await asset_view(request, asset)
+                if kind == "skin":
+                    skin = view
+                else:
+                    cape = view
+        return PlayerAppearance(
+            username=str(binding.get("username") or username),
+            skin=skin,
+            cape=cape,
+        )
+
+    @app.get("/api/v1/appearance/assets/{asset_id}.png")
+    async def appearance_asset_file(asset_id: str, request: Request):
+        store = appearance_store(request)
+        asset = await resolved(store.get_asset(asset_id))
+        if asset is None:
+            raise HTTPException(status_code=404, detail={"error": "appearance_asset_not_found"})
+        headers = {
+            "ETag": f'"{asset["sha256"]}"',
+            "Cache-Control": "public, max-age=300",
+            "X-Content-SHA256": str(asset["sha256"]),
+        }
+        if request.app.state.cloudflare:
+            obj = await resolved(store.get_object(asset))
+            if obj is None:
+                raise HTTPException(status_code=404, detail={"error": "appearance_asset_not_found"})
+            return StreamingResponse(R2BodyIterator(obj.body), media_type="image/png", headers=headers)
+        return FileResponse(store.asset_path(asset), media_type="image/png", headers=headers)
 
     @app.get("/api/v1/events", response_model=list[EventSummary])
     async def list_events(request: Request, auth: tuple[str, dict] = Depends(require_token)) -> list[EventSummary]:

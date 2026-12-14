@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import struct
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -130,6 +131,10 @@ class FakeBucket:
         start = int(spec["offset"])
         end = start + int(spec["length"])
         return FakeR2Object(obj.content[start:end], obj.customMetadata)
+
+    async def put(self, key, data, **options):
+        self.objects[key] = FakeR2Object(bytes(data), options.get("httpMetadata") or {})
+        return None
 
 
 def test_d1_token_auth_and_first_binding_wins():
@@ -348,3 +353,58 @@ def test_cloudflare_app_cors_allows_launcher_origin():
     )
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "https://dvarc.apurc.site"
+
+
+def _png(width: int, height: int) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00"
+
+
+def test_cloudflare_appearance_uploads_and_public_lookup():
+    import app.cloudflare as cloudflare
+
+    class EnvMiddleware:
+        def __init__(self, app, env):
+            self.app = app
+            self.env = env
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope)
+                scope["env"] = self.env
+            await self.app(scope, receive, send)
+
+    cloudflare._schema_ready = False
+    bucket = FakeBucket({})
+    env = SimpleNamespace(DB=FakeD1(init_schema=False), VERSIONS_BUCKET=bucket)
+    client = TestClient(EnvMiddleware(create_app(Settings(versions_dir=Path("."), data_dir=Path(".")), cloudflare=True), env))
+
+    token = client.get("/api/v1/token").json()["token"]
+    headers = {"X-Dvarc-Token": token}
+    image = _png(64, 64)
+    upload = client.post(
+        "/api/v1/appearance/skins",
+        headers=headers,
+        files={"file": ("hero.png", image, "image/png")},
+        data={"model": "SLIM"},
+    )
+    assert upload.status_code == 200, upload.text
+    skin = upload.json()
+    assert skin["model"] == "SLIM"
+    assert any(key.startswith("appearance/skin/") for key in bucket.objects)
+
+    selection = client.put(
+        "/api/v1/appearance/selection",
+        headers=headers,
+        json={"username": "Steve", "skinSha256": skin["sha256"]},
+    )
+    assert selection.status_code == 200, selection.text
+    assert selection.json()["skin"]["id"] == skin["id"]
+
+    public = client.get("/api/v1/players/Steve/appearance")
+    assert public.status_code == 200, public.text
+    assert public.json()["skin"]["sha256"] == skin["sha256"]
+
+    asset = client.get(skin["url"])
+    assert asset.status_code == 200
+    assert asset.content == image

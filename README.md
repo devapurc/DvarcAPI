@@ -1,11 +1,11 @@
 # Dvarc API
 
-API de solo lectura para distribuir **versiones pre-hechas** del Dvarc Launcher.
-Cada versión puede decidir qué categorías puede ampliar el usuario (mods,
-resource packs y shader packs); por defecto todas quedan bloqueadas. El launcher
-pide un token al instalarse, lo guarda y lo envía en cada petición. Las versiones
-se administran únicamente desde el sistema de archivos del host: la API **no
-tiene POST ni DELETE**.
+API para distribuir **versiones pre-hechas** del Dvarc Launcher y para guardar
+las **skins y capas** de cada jugador. Cada versión puede decidir qué categorías
+puede ampliar el usuario (mods, resource packs y shader packs); por defecto todas
+quedan bloqueadas. El launcher pide un token al instalarse, lo guarda y lo envía
+en cada petición. Las versiones se administran únicamente desde el sistema de
+archivos del host; las skins y capas se suben por HTTP con el token.
 
 ## Requisitos
 
@@ -117,22 +117,40 @@ eventos se administran con `tools/admin.py` o editando el archivo.
 
 ## Endpoints
 
-Todos son `GET`.
-
-| Endpoint | Token | Descripción |
-|---|---|---|
-| `/api/v1/health` | No | Estado y cantidad de versiones |
-| `/api/v1/token` | No | Emite un token nuevo |
-| `/api/v1/token/bind?username=Steve` | Sí | Vincula el token a una cuenta |
-| `/api/v1/me` | Sí | Cuentas vinculadas al token |
-| `/api/v1/events` | Sí | Eventos visibles para las cuentas del token |
-| `/api/v1/events/{id}` | Sí | Detalle de un evento visible |
-| `/api/v1/versions` | Sí | Versiones disponibles para el token |
-| `/api/v1/versions/{id}` | Sí | Detalle + manifiesto con SHA-256 |
-| `/api/v1/versions/{id}/files/{ruta}` | Sí | Descarga un archivo (soporta `Range`) |
+| Endpoint | Método | Token | Descripción |
+|---|---|---|---|
+| `/api/v1/health` | GET | No | Estado y cantidad de versiones |
+| `/api/v1/token` | GET | No | Emite un token nuevo |
+| `/api/v1/token/bind?username=Steve` | GET | Sí | Vincula el token a una cuenta |
+| `/api/v1/me` | GET | Sí | Cuentas vinculadas al token |
+| `/api/v1/events` | GET | Sí | Eventos visibles para las cuentas del token |
+| `/api/v1/events/{id}` | GET | Sí | Detalle de un evento visible |
+| `/api/v1/versions` | GET | Sí | Versiones disponibles para el token |
+| `/api/v1/versions/{id}` | GET | Sí | Detalle + manifiesto con SHA-256 |
+| `/api/v1/versions/{id}/files/{ruta}` | GET | Sí | Descarga un archivo (soporta `Range`) |
+| `/api/v1/appearance` | GET | Sí | Biblioteca de skins/capas y selección de una cuenta |
+| `/api/v1/appearance/skins` | POST | Sí | Sube una skin (`multipart`: `file`, `name`, `model`) |
+| `/api/v1/appearance/capes` | POST | Sí | Sube una capa (`multipart`: `file`, `name`) |
+| `/api/v1/appearance/selection` | PUT | Sí | Selecciona skin/capa por SHA-256 para una cuenta |
+| `/api/v1/appearance/assets/{id}.png` | GET | No | Descarga el PNG de una skin o capa |
+| `/api/v1/players/{username}/appearance` | GET | No | Skin y capa públicas del jugador |
 
 El token se envía en la cabecera `X-Dvarc-Token` o como
 `Authorization: Bearer <token>`.
+
+## Skins y capas
+
+Cada token tiene su propia biblioteca de skins y capas. Las imágenes se validan
+como PNG (cabecera IHDR); las skins deben medir `64x32` o `64x64` y las capas
+`64x32` o `22x17`. El SHA-256 evita duplicados y la selección referencia las
+imágenes por ese hash, no por su ID.
+
+- `POST /api/v1/appearance/skins` acepta `model=CLASSIC` o `model=SLIM`.
+- `PUT /api/v1/appearance/selection` vincula automáticamente el nombre de
+  usuario al token la primera vez. Si otra cuenta ya lo tiene, responde `409`.
+  Los campos omitidos conservan la selección anterior; enviar `null` la borra.
+- La biblioteca local se guarda en `data/appearance.json` y los PNG en
+  `data/appearance/{skin|capa}/`. En Cloudflare se usa D1 + R2.
 
 ### Ejemplo con curl
 

@@ -64,6 +64,7 @@ class Settings:
     port: int = 8765
     token_rate_limit: int = 10
     token_rate_window: float = 60.0
+    appearance_max_bytes: int = 2 * 1024 * 1024
     public_base_url: str | None = None
     cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
@@ -76,6 +77,7 @@ class Settings:
             port=_int_env("DVARC_PORT", 8765),
             token_rate_limit=_int_env("DVARC_TOKEN_RATE_LIMIT", 10),
             token_rate_window=_float_env("DVARC_TOKEN_RATE_WINDOW", 60.0),
+            appearance_max_bytes=_int_env("DVARC_APPEARANCE_MAX_BYTES", 2 * 1024 * 1024),
             public_base_url=(os.environ.get("DVARC_PUBLIC_BASE_URL") or "").rstrip("/") or None,
             cors_origins=_list_env("DVARC_CORS_ORIGINS", DEFAULT_CORS_ORIGINS),
         )

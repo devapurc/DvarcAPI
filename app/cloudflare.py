@@ -58,6 +58,31 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY(rate_key, bucket)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS appearance_assets (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT 'CLASSIC',
+      sha256 TEXT NOT NULL,
+      r2_key TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(token_hash, kind, sha256)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_appearance_assets_token ON appearance_assets(token_hash, kind)",
+    """
+    CREATE TABLE IF NOT EXISTS appearance_selections (
+      username_key TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      skin_id TEXT,
+      cape_id TEXT,
+      updated_at TEXT NOT NULL
+    )
+    """,
 )
 
 _schema_ready = False
@@ -194,6 +219,20 @@ class CloudflareTokenStore(D1Store):
         ).bind(digest).all()
         return [str(_value(row, "username", "")) for row in _rows(result)]
 
+    async def binding_for(self, key: str) -> dict[str, Any] | None:
+        await self.ensure_schema()
+        row = await self.first(
+            "SELECT username_key, username, token_hash, created_at FROM token_bindings WHERE username_key = ?",
+            key,
+        )
+        if row is None:
+            return None
+        return {
+            "username": str(_value(row, "username", "")),
+            "token": str(_value(row, "token_hash", "")),
+            "createdAt": str(_value(row, "created_at", "")),
+        }
+
     async def bind(self, username: str, digest: str) -> tuple[str, str | None]:
         await self.ensure_schema()
         token = await self.first("SELECT token_hash FROM tokens WHERE token_hash = ?", digest)
@@ -252,6 +291,168 @@ class CloudflareTokenStore(D1Store):
             bucket,
         )
         return int(_value(row, "hits", limit + 1)) <= limit
+
+
+class CloudflareAppearanceStore(D1Store):
+    """D1 metadata plus R2 objects for player skins and capes."""
+
+    def __init__(self, db: Any, bucket: Any) -> None:
+        super().__init__(db)
+        self.bucket = bucket
+
+    @staticmethod
+    def _asset(row: Any) -> dict[str, Any]:
+        return {
+            "id": str(_value(row, "id")),
+            "tokenHash": str(_value(row, "token_hash")),
+            "kind": str(_value(row, "kind")),
+            "name": str(_value(row, "name")),
+            "model": str(_value(row, "model", "CLASSIC")),
+            "sha256": str(_value(row, "sha256")),
+            "r2Key": str(_value(row, "r2_key")),
+            "size": int(_value(row, "size", 0)),
+            "createdAt": str(_value(row, "created_at")),
+        }
+
+    async def list_assets(self, digest: str, kind: str | None = None) -> list[dict[str, Any]]:
+        await self.ensure_schema()
+        if kind:
+            result = await self.db.prepare(
+                "SELECT id, token_hash, kind, name, model, sha256, r2_key, size, created_at "
+                "FROM appearance_assets WHERE token_hash = ? AND kind = ? ORDER BY created_at, id"
+            ).bind(digest, kind).all()
+        else:
+            result = await self.db.prepare(
+                "SELECT id, token_hash, kind, name, model, sha256, r2_key, size, created_at "
+                "FROM appearance_assets WHERE token_hash = ? ORDER BY created_at, id"
+            ).bind(digest).all()
+        return [self._asset(row) for row in _rows(result)]
+
+    async def find_asset(self, digest: str, kind: str, sha256: str) -> dict[str, Any] | None:
+        await self.ensure_schema()
+        row = await self.first(
+            "SELECT id, token_hash, kind, name, model, sha256, r2_key, size, created_at "
+            "FROM appearance_assets WHERE token_hash = ? AND kind = ? AND sha256 = ?",
+            digest,
+            kind,
+            sha256,
+        )
+        return self._asset(row) if row is not None else None
+
+    async def add_asset(
+        self,
+        digest: str,
+        kind: str,
+        name: str,
+        model: str,
+        sha256: str,
+        data: bytes,
+        created_at: str,
+    ) -> dict[str, Any]:
+        await self.ensure_schema()
+        existing = await self.find_asset(digest, kind, sha256)
+        if existing is not None:
+            return existing
+
+        asset_id = secrets.token_hex(16)
+        key = f"appearance/{kind}/{asset_id}.png"
+        await self.bucket.put(key, data, httpMetadata={"contentType": "image/png"})
+        try:
+            await self.execute(
+                "INSERT INTO appearance_assets "
+                "(id, token_hash, kind, name, model, sha256, r2_key, size, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                asset_id,
+                digest,
+                kind,
+                name,
+                model,
+                sha256,
+                key,
+                len(data),
+                created_at,
+            )
+        except Exception as exc:
+            if "constraint" not in str(exc).lower() and "unique" not in str(exc).lower():
+                raise
+            existing = await self.find_asset(digest, kind, sha256)
+            if existing is None:
+                raise exc
+            return existing
+        return {
+            "id": asset_id,
+            "tokenHash": digest,
+            "kind": kind,
+            "name": name,
+            "model": model,
+            "sha256": sha256,
+            "r2Key": key,
+            "size": len(data),
+            "createdAt": created_at,
+        }
+
+    async def get_asset(self, asset_id: str) -> dict[str, Any] | None:
+        await self.ensure_schema()
+        row = await self.first(
+            "SELECT id, token_hash, kind, name, model, sha256, r2_key, size, created_at "
+            "FROM appearance_assets WHERE id = ?",
+            asset_id,
+        )
+        return self._asset(row) if row is not None else None
+
+    async def get_object(self, asset: dict[str, Any]) -> Any:
+        return await self.bucket.get(str(asset["r2Key"]))
+
+    async def get_selection(self, key: str) -> dict[str, Any] | None:
+        await self.ensure_schema()
+        row = await self.first(
+            "SELECT username_key, username, token_hash, skin_id, cape_id, updated_at "
+            "FROM appearance_selections WHERE username_key = ?",
+            key,
+        )
+        if row is None:
+            return None
+        return {
+            "usernameKey": str(_value(row, "username_key")),
+            "username": str(_value(row, "username")),
+            "tokenHash": str(_value(row, "token_hash")),
+            "skinId": _value(row, "skin_id"),
+            "capeId": _value(row, "cape_id"),
+            "updatedAt": str(_value(row, "updated_at")),
+        }
+
+    async def set_selection(
+        self,
+        digest: str,
+        username: str,
+        skin_id: str | None,
+        cape_id: str | None,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        await self.ensure_schema()
+        key = username.casefold()
+        await self.execute(
+            "INSERT INTO appearance_selections "
+            "(username_key, username, token_hash, skin_id, cape_id, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(username_key) DO UPDATE SET "
+            "username = excluded.username, token_hash = excluded.token_hash, "
+            "skin_id = excluded.skin_id, cape_id = excluded.cape_id, updated_at = excluded.updated_at",
+            key,
+            username,
+            digest,
+            skin_id,
+            cape_id,
+            updated_at,
+        )
+        return {
+            "usernameKey": key,
+            "username": username,
+            "tokenHash": digest,
+            "skinId": skin_id,
+            "capeId": cape_id,
+            "updatedAt": updated_at,
+        }
 
 
 class CloudflareEventStore(D1Store):
