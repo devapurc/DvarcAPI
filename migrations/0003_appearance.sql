@@ -15,9 +15,7 @@ CREATE TABLE IF NOT EXISTS appearance_assets (
 CREATE INDEX IF NOT EXISTS idx_appearance_assets_token ON appearance_assets(token_hash, kind);
 
 CREATE TABLE IF NOT EXISTS appearance_selections (
-  username_key TEXT PRIMARY KEY,
-  username TEXT NOT NULL,
-  token_hash TEXT NOT NULL,
+  token_hash TEXT PRIMARY KEY,
   skin_id TEXT,
   cape_id TEXT,
   updated_at TEXT NOT NULL

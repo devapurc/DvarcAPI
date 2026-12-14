@@ -181,6 +181,24 @@ def test_selection_can_clear_one_asset(client: TestClient) -> None:
     assert body["cape"] is None
 
 
+def test_selection_is_shared_by_all_usernames_bound_to_one_token(client: TestClient) -> None:
+    token = issue(client)
+    skin = upload_skin(client, token).json()
+    response = client.put(
+        "/api/v1/appearance/selection",
+        headers=auth(token),
+        json={"username": "Steve", "skinSha256": skin["sha256"]},
+    )
+    assert response.status_code == 200, response.text
+
+    # A second username on the same launcher token uses the same selection.
+    bind = client.get("/api/v1/token/bind", headers=auth(token), params={"username": "Alex"})
+    assert bind.status_code == 200, bind.text
+    public = client.get("/api/v1/players/Alex/appearance")
+    assert public.status_code == 200, public.text
+    assert public.json()["skin"]["id"] == skin["id"]
+
+
 def test_selection_rejects_unknown_asset(client: TestClient) -> None:
     token = issue(client)
     response = client.put(

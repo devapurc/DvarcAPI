@@ -75,9 +75,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_appearance_assets_token ON appearance_assets(token_hash, kind)",
     """
     CREATE TABLE IF NOT EXISTS appearance_selections (
-      username_key TEXT PRIMARY KEY,
-      username TEXT NOT NULL,
-      token_hash TEXT NOT NULL,
+      token_hash TEXT PRIMARY KEY,
       skin_id TEXT,
       cape_id TEXT,
       updated_at TEXT NOT NULL
@@ -403,18 +401,16 @@ class CloudflareAppearanceStore(D1Store):
     async def get_object(self, asset: dict[str, Any]) -> Any:
         return await self.bucket.get(str(asset["r2Key"]))
 
-    async def get_selection(self, key: str) -> dict[str, Any] | None:
+    async def get_selection(self, digest: str) -> dict[str, Any] | None:
         await self.ensure_schema()
         row = await self.first(
-            "SELECT username_key, username, token_hash, skin_id, cape_id, updated_at "
-            "FROM appearance_selections WHERE username_key = ?",
-            key,
+            "SELECT token_hash, skin_id, cape_id, updated_at "
+            "FROM appearance_selections WHERE token_hash = ?",
+            digest,
         )
         if row is None:
             return None
         return {
-            "usernameKey": str(_value(row, "username_key")),
-            "username": str(_value(row, "username")),
             "tokenHash": str(_value(row, "token_hash")),
             "skinId": _value(row, "skin_id"),
             "capeId": _value(row, "cape_id"),
@@ -424,30 +420,23 @@ class CloudflareAppearanceStore(D1Store):
     async def set_selection(
         self,
         digest: str,
-        username: str,
         skin_id: str | None,
         cape_id: str | None,
         updated_at: str,
     ) -> dict[str, Any]:
         await self.ensure_schema()
-        key = username.casefold()
         await self.execute(
             "INSERT INTO appearance_selections "
-            "(username_key, username, token_hash, skin_id, cape_id, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(username_key) DO UPDATE SET "
-            "username = excluded.username, token_hash = excluded.token_hash, "
+            "(token_hash, skin_id, cape_id, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(token_hash) DO UPDATE SET "
             "skin_id = excluded.skin_id, cape_id = excluded.cape_id, updated_at = excluded.updated_at",
-            key,
-            username,
             digest,
             skin_id,
             cape_id,
             updated_at,
         )
         return {
-            "usernameKey": key,
-            "username": username,
             "tokenHash": digest,
             "skinId": skin_id,
             "capeId": cape_id,

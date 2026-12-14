@@ -171,14 +171,14 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
             )
         return str(owner or username)
 
-    async def selection_payload(request: Request, selection: dict | None) -> AppearanceSelection | None:
+    async def selection_payload(request: Request, selection: dict | None, username: str | None = None) -> AppearanceSelection | None:
         if selection is None:
             return None
         store = appearance_store(request)
         skin = await asset_view(request, await resolved(store.get_asset(selection.get("skinId"))) if selection.get("skinId") else None)
         cape = await asset_view(request, await resolved(store.get_asset(selection.get("capeId"))) if selection.get("capeId") else None)
         return AppearanceSelection(
-            username=str(selection.get("username", "")),
+            username=username or str(selection.get("username", "")),
             skin=skin,
             cape=cape,
             updatedAt=selection.get("updatedAt"),
@@ -312,8 +312,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
         username = await bind_username(request, digest, username)
 
         store = appearance_store(request)
-        key = username_key(username)
-        existing = await resolved(store.get_selection(key))
+        existing = await resolved(store.get_selection(digest))
         skin_id = existing.get("skinId") if existing else None
         cape_id = existing.get("capeId") if existing else None
 
@@ -336,9 +335,9 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
                 cape_id = None
 
         selection = await resolved(
-            store.set_selection(digest, username, skin_id, cape_id, utcnow())
+            store.set_selection(digest, skin_id, cape_id, utcnow())
         )
-        return await selection_payload(request, selection)
+        return await selection_payload(request, selection, username)
 
     @app.get("/api/v1/appearance", response_model=AppearanceLibrary)
     async def appearance_library(
@@ -362,7 +361,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
             key = username_key(username)
             binding = await resolved(token_store_for(request).binding_for(key))
             if binding is not None and binding.get("token") == digest:
-                selection = await selection_payload(request, await resolved(store.get_selection(key)))
+                selection = await selection_payload(request, await resolved(store.get_selection(digest)), username)
 
         return AppearanceLibrary(
             skins=[AppearanceAsset(**public_asset(asset, absolute_base(request))) for asset in skins],
@@ -381,7 +380,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
 
         owner = str(binding.get("token", ""))
         store = appearance_store(request)
-        selection = await resolved(store.get_selection(key))
+        selection = await resolved(store.get_selection(owner))
         skin = None
         cape = None
         if selection is not None:

@@ -135,7 +135,15 @@ class AppearanceStore:
         if isinstance(assets, dict):
             self._assets = assets
         if isinstance(selections, dict):
-            self._selections = selections
+            # Selections are scoped to an installation token, not to a
+            # username. Keep one selection per token when loading older data
+            # that used username keys.
+            self._selections = {}
+            for value in selections.values():
+                if isinstance(value, dict) and value.get("tokenHash"):
+                    selection = dict(value)
+                    selection.pop("username", None)
+                    self._selections[str(value["tokenHash"])] = selection
 
     def _save(self) -> None:
         payload = {"version": 1, "assets": self._assets, "selections": self._selections}
@@ -203,29 +211,25 @@ class AppearanceStore:
     def asset_path(self, asset: dict[str, Any]) -> Path:
         return self.root / str(asset["path"])
 
-    def get_selection(self, key: str) -> dict[str, Any] | None:
+    def get_selection(self, token_hash: str) -> dict[str, Any] | None:
         with self._lock:
-            selection = self._selections.get(key)
+            selection = self._selections.get(token_hash)
             return dict(selection) if selection else None
 
     def set_selection(
         self,
         token_hash: str,
-        username: str,
         skin_id: str | None,
         cape_id: str | None,
         updated_at: str,
     ) -> dict[str, Any]:
-        key = username_key(username)
         selection = {
-            "username": username,
-            "usernameKey": key,
             "tokenHash": token_hash,
             "skinId": skin_id,
             "capeId": cape_id,
             "updatedAt": updated_at,
         }
         with self._lock:
-            self._selections[key] = selection
+            self._selections[token_hash] = selection
             self._save()
         return dict(selection)
