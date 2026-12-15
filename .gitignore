@@ -5,3 +5,4 @@ __pycache__/
 node_modules/
 d1-import.sql
 data/tokens.json
+OBTENER_SKIN_API.md

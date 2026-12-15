@@ -14,7 +14,7 @@ import re
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .appearance import (
     MAX_ASSET_BYTES,
@@ -417,7 +417,15 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
             obj = await resolved(store.get_object(asset))
             if obj is None:
                 raise HTTPException(status_code=404, detail={"error": "appearance_asset_not_found"})
-            return StreamingResponse(R2BodyIterator(obj.body), media_type="image/png", headers=headers)
+            # Python Workers' ASGI adapter can fail with R2 ReadableStreams when
+            # they are passed through StreamingResponse. Appearance assets are
+            # small, so return the complete R2 ArrayBuffer instead.
+            array_buffer = getattr(obj, "arrayBuffer", None)
+            if callable(array_buffer):
+                content = bytes(await array_buffer())
+            else:
+                content = b"".join([chunk async for chunk in R2BodyIterator(obj.body)])
+            return Response(content=content, media_type="image/png", headers=headers)
         return FileResponse(store.asset_path(asset), media_type="image/png", headers=headers)
 
     @app.get("/api/v1/events", response_model=list[EventSummary])
