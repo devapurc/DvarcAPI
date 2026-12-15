@@ -1,0 +1,17 @@
+{
+  "name": "Echoes",
+  "description": "",
+  "minecraft": "1.21.1",
+  "loader": {
+    "type": "neoforge",
+    "version": "21.1.268"
+  },
+  "java": 21,
+  "memory": "4G",
+  "allowedUsers": [],
+  "editable": {
+    "mods": true,
+    "resourcepacks": true,
+    "shaderpacks": true
+  }
+}
