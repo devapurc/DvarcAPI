@@ -282,8 +282,9 @@ def test_r2_registry_paginates_and_requires_sha_metadata():
         }
         registry = CloudflareVersionRegistry(FakeBucket(objects))
         versions = await registry.list_all()
-        assert [version["id"] for version in versions] == ["one"]
+        assert [version["id"] for version in versions] == ["one", "two"]
         assert versions[0]["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": True}
+        assert versions[1]["files"][0]["sha256"] == hashlib.sha256(b"b").hexdigest()
         assert CloudflareVersionRegistry.summary(versions[0], "")["editable"] == versions[0]["editable"]
     asyncio.run(run())
 

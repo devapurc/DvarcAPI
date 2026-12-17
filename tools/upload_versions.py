@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import mimetypes
+import os
 import subprocess
 from pathlib import Path
 
@@ -34,8 +35,9 @@ def main() -> int:
                 digest.update(chunk)
         digest = digest.hexdigest()
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        npx = "npx.cmd" if os.name == "nt" else "npx"
         command = [
-            "npx", "wrangler", "r2", "object", "put", f"{args.bucket}/{key}",
+            npx, "wrangler", "r2", "object", "put", f"{args.bucket}/{key}",
             "--file", str(path), "--remote", "--content-type", content_type,
             "--header", f"x-amz-meta-sha256:{digest}",
         ]

@@ -7,6 +7,7 @@ uses these async stores through the bindings exposed in ``request.scope``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -586,8 +587,13 @@ class CloudflareVersionRegistry:
             custom = _value(obj, "customMetadata", {}) or {}
             digest = str(_value(custom, "sha256", ""))
             if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
-                raise VersionError(f"{version_id}: missing or invalid SHA-256 metadata for {relative}")
-            files.append({"path": relative, "size": int(_value(obj, "size", 0)), "sha256": digest})
+                full_object = obj
+                if not (hasattr(full_object, "arrayBuffer") or hasattr(full_object, "body")):
+                    full_object = await self.bucket.get(key)
+                if full_object is None:
+                    raise VersionError(f"{version_id}: missing object for {relative}")
+                digest = await self._object_sha256(full_object, version_id, relative)
+            files.append({"path": relative, "size": int(_value(obj, "size", 0)), "sha256": digest.lower()})
 
         if icon and icon not in {str(item["path"]) for item in files}:
             icon = None
@@ -630,6 +636,19 @@ class CloudflareVersionRegistry:
             "editable": version.get("editable")
             or {"mods": False, "resourcepacks": False, "shaderpacks": False},
         }
+
+    async def _object_sha256(self, obj: Any, version_id: str, relative: str) -> str:
+        array_buffer = getattr(obj, "arrayBuffer", None)
+        if callable(array_buffer):
+            data = bytes(await array_buffer())
+            return hashlib.sha256(data).hexdigest()
+        body = getattr(obj, "body", None)
+        if body is None:
+            raise VersionError(f"{version_id}: missing SHA-256 metadata for {relative}")
+        digest = hashlib.sha256()
+        async for chunk in R2BodyIterator(body):
+            digest.update(chunk)
+        return digest.hexdigest()
 
     @classmethod
     def detail(cls, version: dict[str, Any], base_url: str) -> dict[str, Any]:
