@@ -96,9 +96,14 @@ class FakeR2Object:
         self.customMetadata = metadata or {}
         self.size = len(content)
         self.body = FakeStream([content])
+        self.array_buffer_calls = 0
 
     async def text(self):
         return self.content.decode()
+
+    async def arrayBuffer(self):
+        self.array_buffer_calls += 1
+        return self.content
 
 
 class FakeBucket:
@@ -359,6 +364,58 @@ def test_cloudflare_app_cors_allows_launcher_origin():
 def _png(width: int, height: int) -> bytes:
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00"
+
+
+def test_cloudflare_version_download_uses_array_buffer():
+    import app.cloudflare as cloudflare
+
+    class EnvMiddleware:
+        def __init__(self, app, env):
+            self.app = app
+            self.env = env
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope)
+                scope["env"] = self.env
+            await self.app(scope, receive, send)
+
+    cloudflare._schema_ready = False
+    content = b"0123456789"
+    digest = hashlib.sha256(content).hexdigest()
+    objects = {
+        "versions/one/version.json": FakeR2Object(
+            json.dumps(
+                {
+                    "name": "One",
+                    "minecraft": "1.21.1",
+                    "loader": {"type": "vanilla"},
+                    "allowedUsers": [],
+                }
+            ).encode()
+        ),
+        "versions/one/mods/a.jar": FakeR2Object(content, {"sha256": digest}),
+    }
+    bucket = FakeBucket(objects)
+    env = SimpleNamespace(DB=FakeD1(init_schema=True), VERSIONS_BUCKET=bucket)
+    settings = Settings(versions_dir=Path("."), data_dir=Path("."))
+    client = TestClient(EnvMiddleware(create_app(settings, cloudflare=True), env))
+
+    token = client.get("/api/v1/token").json()["token"]
+    headers = {"X-Dvarc-Token": token}
+    response = client.get("/api/v1/versions/one/files/mods/a.jar", headers=headers)
+    assert response.status_code == 200
+    assert response.content == content
+    assert response.headers["x-content-sha256"] == digest
+    assert objects["versions/one/mods/a.jar"].array_buffer_calls == 1
+
+    partial = client.get(
+        "/api/v1/versions/one/files/mods/a.jar",
+        headers={**headers, "Range": "bytes=2-5"},
+    )
+    assert partial.status_code == 206
+    assert partial.content == content[2:6]
+    assert partial.headers["content-range"] == f"bytes 2-5/{len(content)}"
 
 
 def test_cloudflare_appearance_uploads_and_public_lookup():

@@ -14,7 +14,7 @@ import re
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .appearance import (
     MAX_ASSET_BYTES,
@@ -63,6 +63,18 @@ MEDIA_TYPES = {
     ".png": "image/png",
     ".json": "application/json",
 }
+
+
+async def _r2_object_bytes(obj) -> bytes:
+    """Read an R2 body without passing its ReadableStream through ASGI.
+
+    Python Workers can fail when Starlette consumes an R2 stream directly, so
+    use the complete ArrayBuffer exposed by the binding when available.
+    """
+    array_buffer = getattr(obj, "arrayBuffer", None)
+    if callable(array_buffer):
+        return bytes(await array_buffer())
+    return b"".join([chunk async for chunk in R2BodyIterator(obj.body)])
 
 
 def create_app(settings: Settings | None = None, *, cloudflare: bool = False) -> FastAPI:
@@ -420,11 +432,7 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
             # Python Workers' ASGI adapter can fail with R2 ReadableStreams when
             # they are passed through StreamingResponse. Appearance assets are
             # small, so return the complete R2 ArrayBuffer instead.
-            array_buffer = getattr(obj, "arrayBuffer", None)
-            if callable(array_buffer):
-                content = bytes(await array_buffer())
-            else:
-                content = b"".join([chunk async for chunk in R2BodyIterator(obj.body)])
+            content = await _r2_object_bytes(obj)
             return Response(content=content, media_type="image/png", headers=headers)
         return FileResponse(store.asset_path(asset), media_type="image/png", headers=headers)
 
@@ -489,10 +497,12 @@ def create_app(settings: Settings | None = None, *, cloudflare: bool = False) ->
                 "X-Content-SHA256": entry["sha256"],
                 "Content-Length": str(range_info[1] - range_info[0] + 1 if range_info else entry["size"]),
             }
+            media_type = MEDIA_TYPES.get("." + file_path.rsplit(".", 1)[-1], "application/octet-stream")
+            content = await _r2_object_bytes(obj)
             if range_info:
                 headers["Content-Range"] = f"bytes {range_info[0]}-{range_info[1]}/{entry['size']}"
-                return StreamingResponse(R2BodyIterator(obj.body), status_code=206, media_type=MEDIA_TYPES.get("." + file_path.rsplit(".", 1)[-1], "application/octet-stream"), headers=headers)
-            return StreamingResponse(R2BodyIterator(obj.body), media_type=MEDIA_TYPES.get("." + file_path.rsplit(".", 1)[-1], "application/octet-stream"), headers=headers)
+                return Response(content=content, status_code=206, media_type=media_type, headers=headers)
+            return Response(content=content, media_type=media_type, headers=headers)
 
         version = registry.get(version_id)
         if not version.is_allowed(current_usernames(auth)):
