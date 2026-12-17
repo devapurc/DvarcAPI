@@ -580,7 +580,8 @@ class CloudflareVersionRegistry:
         for obj in objects:
             key = str(_value(obj, "key", ""))
             relative = key.removeprefix(f"versions/{version_id}/")
-            if relative == "version.json" or not relative:
+            # R2 folder placeholders end with "/" and are not downloadable files.
+            if relative == "version.json" or not relative or relative.endswith("/"):
                 continue
             if not (relative.startswith("mods/") or relative.startswith("resourcepacks/") or relative.startswith("shaderpacks/") or relative == icon):
                 continue

@@ -281,14 +281,18 @@ def test_r2_registry_paginates_and_requires_sha_metadata():
                     }
                 ).encode()
             ),
+            "versions/one/mods/": FakeR2Object(b""),
             "versions/one/mods/a.jar": FakeR2Object(b"a", {"sha256": digest}),
             "versions/two/version.json": FakeR2Object(json.dumps({"name": "Two", "minecraft": "1.21.1", "loader": {"type": "vanilla"}, "allowedUsers": []}).encode()),
+            "versions/two/mods/": FakeR2Object(b""),
             "versions/two/mods/b.jar": FakeR2Object(b"b"),
         }
         registry = CloudflareVersionRegistry(FakeBucket(objects))
         versions = await registry.list_all()
         assert [version["id"] for version in versions] == ["one", "two"]
         assert versions[0]["editable"] == {"mods": True, "resourcepacks": False, "shaderpacks": True}
+        assert [item["path"] for item in versions[0]["files"]] == ["mods/a.jar"]
+        assert [item["path"] for item in versions[1]["files"]] == ["mods/b.jar"]
         assert versions[1]["files"][0]["sha256"] == hashlib.sha256(b"b").hexdigest()
         assert CloudflareVersionRegistry.summary(versions[0], "")["editable"] == versions[0]["editable"]
     asyncio.run(run())
